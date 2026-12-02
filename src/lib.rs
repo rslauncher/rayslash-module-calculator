@@ -24,6 +24,14 @@ impl Guest for Component {
         };
         let (title, action) = match outcome {
             Ok(result) => (result.clone(), Action::CopyText(result)),
+            // Fend recognizes currencies, but only the Currency module has a
+            // rate provider. Keep successful unit conversions in Calculator.
+            Err(message) if message == "exchange rates are not available" => {
+                return Ok(QueryResponse {
+                    results: Vec::new(),
+                    exclusive: false,
+                });
+            }
             Err(message) => (message.clone(), Action::ShowMessage(message)),
         };
         Ok(QueryResponse {
@@ -136,6 +144,17 @@ bindings::export!(Component with_types_in bindings);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn query(expression: &str) -> QueryResponse {
+        Component::query(QueryContext {
+            query: expression.into(),
+            max_results: 10,
+            locale: None,
+            settings_json: "{}".into(),
+        })
+        .unwrap()
+    }
+
     #[test]
     fn evaluates_expressions() {
         assert_eq!(evaluate("2 * (3 + 4)").unwrap(), "14");
@@ -147,5 +166,34 @@ mod tests {
     #[test]
     fn ignores_plain_queries() {
         assert!(!calculation_hint("firefox"));
+    }
+
+    #[test]
+    fn leaves_exchange_rate_conversions_to_currency() {
+        for expression in [
+            "25 brl to usd",
+            "100k * 2 + 500 brl to usd",
+            "100000 * 2 + 50025 brl to usd",
+            "(25 + 15) * 2 USD to BRL",
+            "2 * (3 + 4) eur to brl",
+            "1.5GBP to usd",
+        ] {
+            let response = query(expression);
+            assert!(response.results.is_empty(), "{expression}");
+            assert!(!response.exclusive);
+        }
+    }
+
+    #[test]
+    fn keeps_unit_conversions_and_local_errors() {
+        let response = query("2 * 4 gal to cup");
+        assert_eq!(response.results[0].title, "128 cups");
+        assert!(matches!(&response.results[0].action, Action::CopyText(_)));
+        let response = query("1 / 0");
+        assert_eq!(response.results[0].title, "division by zero");
+        assert!(matches!(
+            &response.results[0].action,
+            Action::ShowMessage(_)
+        ));
     }
 }
